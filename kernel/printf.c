@@ -176,3 +176,20 @@ printfinit(void)
   initlock(&pr.lock, "pr");
   pr.locking = 1;
 }
+
+// Walk the kernel stack frame-by-frame, printing each return
+// address. Terminates when the frame pointer reaches the top of
+// the stack (page-aligned -- see proc_mapstacks).
+void
+backtrace(void)
+{
+  printf("backtrace:\n");
+  uint64 fp = r_fp();
+  uint64 ra;
+
+  while(fp < PGROUNDUP(fp)){
+    ra = *(uint64 *)(fp - 8);
+    printf("%p\n", (void*)ra);
+    fp = *(uint64 *)(fp - 16);
+  }
+}

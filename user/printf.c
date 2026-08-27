@@ -1,6 +1,7 @@
 #include "kernel/types.h"
 #include "kernel/stat.h"
 #include "user/user.h"
+#include "kernel/riscv.h"
 
 #include <stdarg.h>
 
@@ -45,6 +46,24 @@ printptr(int fd, uint64 x) {
   putc(fd, 'x');
   for (i = 0; i < (sizeof(uint64) * 2); i++, x <<= 4)
     putc(fd, digits[x >> (sizeof(uint64) * 8 - 4)]);
+}
+
+
+//designed for back trace the stack.
+void
+backtrace() {
+  uint64 fp = r_fp();
+  uint64 bottom = (fp) & ~(4095);
+  uint64 top = (fp + 4096) & ~(4095);
+
+  printf("backtrace\n");
+  while(fp >= bottom && fp < top){
+    uint64 ra = *((uint64*)(fp - 8));
+    uint64 prev_fp = *(uint64*)(fp - 16);
+
+    printf("%p\n",(void*)ra);
+    fp = prev_fp;
+  }
 }
 
 // Print to the given fd. Only understands %d, %x, %p, %s.

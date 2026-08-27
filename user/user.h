@@ -22,6 +22,8 @@ int getpid(void);
 char* sbrk(int);
 int sleep(int);
 int uptime(void);
+void sigreturn();
+void sigalarm(int,void*);
 
 // ulib.c
 int stat(const char*, struct stat*);

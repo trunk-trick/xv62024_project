@@ -55,6 +55,11 @@ procinit(void)
       initlock(&p->lock, "proc");
       p->state = UNUSED;
       p->kstack = KSTACK((int) (p - proc));
+      p->alarm_executing = 0;
+      p->alarm_ticks = 0;
+      p->interval = 0;
+      p->handler = 0;
+      memset(&p->saved_tf,0,sizeof(p->saved_tf));
   }
 }
 
