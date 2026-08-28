@@ -125,6 +125,10 @@ found:
   p->pid = allocpid();
   p->state = USED;
 
+  for(int i = 0; i < NVMA; i++)
+    p->vmas[i].used = 0;
+  p->mmap_base = TRAPFRAME;
+
   // Allocate a trapframe page.
   if((p->trapframe = (struct trapframe *)kalloc()) == 0){
     freeproc(p);
@@ -296,6 +300,14 @@ fork(void)
   }
   np->sz = p->sz;
 
+  np->mmap_base = p->mmap_base;
+  for(i = 0; i < NVMA; i++){
+    if(p->vmas[i].used){
+      np->vmas[i] = p->vmas[i];
+      filedup(np->vmas[i].f);
+    }
+  }
+
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);
 
@@ -359,6 +371,8 @@ exit(int status)
       p->ofile[fd] = 0;
     }
   }
+
+  vma_unmap_all(p);
 
   begin_op();
   iput(p->cwd);
