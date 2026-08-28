@@ -302,6 +302,67 @@ create(char *path, short type, short major, short minor)
 }
 
 uint64
+sys_symlink(void)
+{
+  char target[MAXPATH], path[MAXPATH];
+  struct inode *ip;
+
+  if(argstr(0, target, MAXPATH) < 0 || argstr(1, path, MAXPATH) < 0)
+    return -1;
+
+  begin_op();
+  if((ip = create(path, T_SYMLINK, 0, 0)) == 0){
+    end_op();
+    return -1;
+  }
+
+  if(writei(ip, 0, (uint64)target, 0, strlen(target)) != strlen(target)){
+    iunlockput(ip);
+    end_op();
+    return -1;
+  }
+
+  iunlockput(ip);
+  end_op();
+  return 0;
+}
+
+// Follow a chain of symbolic links to the final inode, or 0 on
+// error (cycle, dangling link, or link too deep).  ip is returned
+// unlocked, with its reference held.
+static struct inode*
+follow_symlinks(struct inode *ip)
+{
+  char target[MAXPATH];
+  uint len;
+  int depth;
+
+  for(depth = 0; depth < 10; depth++){
+    ilock(ip);
+    if(ip->type != T_SYMLINK){
+      iunlock(ip);
+      return ip;
+    }
+    len = ip->size;
+    if(len >= MAXPATH){
+      iunlockput(ip);
+      return 0;
+    }
+    if(readi(ip, 0, (uint64)target, 0, len) != len){
+      iunlockput(ip);
+      return 0;
+    }
+    target[len] = 0;
+    iunlockput(ip);
+    if((ip = namei(target)) == 0)
+      return 0;
+  }
+
+  iput(ip);
+  return 0;
+}
+
+uint64
 sys_open(void)
 {
   char path[MAXPATH];
@@ -326,6 +387,12 @@ sys_open(void)
     if((ip = namei(path)) == 0){
       end_op();
       return -1;
+    }
+    if((omode & O_NOFOLLOW) == 0){
+      if((ip = follow_symlinks(ip)) == 0){
+        end_op();
+        return -1;
+      }
     }
     ilock(ip);
     if(ip->type == T_DIR && omode != O_RDONLY){
