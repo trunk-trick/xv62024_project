@@ -315,7 +315,6 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
 
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
@@ -323,14 +322,18 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
     if((*pte & PTE_V) == 0)
       panic("uvmcopy: page not present");
     pa = PTE2PA(*pte);
+    //  if((mem = kalloc()) == 0)
+    //  goto err;
+    //  memmove(mem, (char*)pa, PGSIZE);
+    if((*pte & PTE_W)) {
+      *pte &= ~PTE_W;
+      *pte |= PTE_COW;
+    }
     flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
+    if(mappages(new, i, PGSIZE, (uint64)pa, flags) != 0){
       goto err;
     }
+    krefinc((void*)pa);
   }
   return 0;
 
@@ -352,6 +355,35 @@ uvmclear(pagetable_t pagetable, uint64 va)
   *pte &= ~PTE_U;
 }
 
+// cow 's page fault handler func
+int
+cow_handler(pagetable_t pgtbl,uint64 va) {
+  if(va >= MAXVA )
+    return -1;
+  va = PGROUNDDOWN(va);
+
+  pte_t* pte = walk(pgtbl,va,0);
+  if(pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0)
+    return -1;
+
+  if((*pte & PTE_COW) == 0)
+    return -1;
+  
+  uint64 pa = PTE2PA(*pte);
+  char* mem = kalloc();
+  if(mem == 0)
+    return -1;
+  memmove((void*)mem,(void*)pa,PGSIZE);
+  uint64 flag = PTE_FLAGS(*pte);
+
+  flag |= PTE_W; 
+  flag &= ~PTE_COW;
+
+  *pte = PA2PTE(mem) | flag;
+  kfree((void*)pa);
+  return 0;
+}
+
 // Copy from kernel to user.
 // Copy len bytes from src to virtual address dstva in a given page table.
 // Return 0 on success, -1 on error.
@@ -366,8 +398,16 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
     if(va0 >= MAXVA)
       return -1;
     pte = walk(pagetable, va0, 0);
-    if(pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0 ||
-       (*pte & PTE_W) == 0)
+    if(pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0)
+      return -1;
+    
+    if((*pte & PTE_COW) != 0) {
+      if(cow_handler(pagetable,va0) < 0)
+        return -1;
+      pte = walk(pagetable,va0,0);
+    }
+
+    if((*pte & PTE_W) == 0)
       return -1;
     pa0 = PTE2PA(*pte);
     n = PGSIZE - (dstva - va0);
