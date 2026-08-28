@@ -25,6 +25,32 @@ netinit(void)
   initlock(&netlock, "netlock");
 }
 
+#define UDP_QUEUE_SIZE 16
+#define MAX_UDP_CONNS 16
+
+// a UDP endpoint (port) and the packets queued for it.
+struct udp_conn {
+  uint16 dport;
+  char *bufs[UDP_QUEUE_SIZE];
+  int lens[UDP_QUEUE_SIZE];
+  uint32 srcip[UDP_QUEUE_SIZE];
+  uint16 srcport[UDP_QUEUE_SIZE];
+  int head;
+  int count;
+};
+
+// a fixed table of bound ports; a dport of 0 means the slot is free.
+static struct udp_conn conns[MAX_UDP_CONNS];
+
+static struct udp_conn *
+find_conn(uint16 dport)
+{
+  for(int i = 0; i < MAX_UDP_CONNS; i++)
+    if(conns[i].dport == dport)
+      return &conns[i];
+  return 0;
+}
+
 
 //
 // bind(int port)
@@ -34,11 +60,30 @@ netinit(void)
 uint64
 sys_bind(void)
 {
-  //
-  // Your code here.
-  //
+  int dport;
+  argint(0, &dport);
 
-  return -1;
+  acquire(&netlock);
+  if(find_conn((uint16)dport)){
+    release(&netlock);
+    return 0;
+  }
+  struct udp_conn *c = 0;
+  for(int i = 0; i < MAX_UDP_CONNS; i++){
+    if(conns[i].dport == 0){
+      c = &conns[i];
+      break;
+    }
+  }
+  if(c == 0){
+    release(&netlock);
+    return -1;
+  }
+  c->dport = (uint16)dport;
+  c->head = 0;
+  c->count = 0;
+  release(&netlock);
+  return 0;
 }
 
 //
@@ -49,10 +94,21 @@ sys_bind(void)
 uint64
 sys_unbind(void)
 {
-  //
-  // Optional: Your code here.
-  //
+  int dport;
+  argint(0, &dport);
 
+  acquire(&netlock);
+  for(int i = 0; i < MAX_UDP_CONNS; i++){
+    struct udp_conn *c = &conns[i];
+    if(c->dport == (uint16)dport){
+      for(int j = 0; j < c->count; j++)
+        kfree(c->bufs[(c->head + j) % UDP_QUEUE_SIZE]);
+      c->dport = 0;
+      c->count = 0;
+      break;
+    }
+  }
+  release(&netlock);
   return 0;
 }
 
@@ -74,10 +130,58 @@ sys_unbind(void)
 uint64
 sys_recv(void)
 {
-  //
-  // Your code here.
-  //
-  return -1;
+  struct proc *p = myproc();
+  int dport;
+  uint64 srcaddr;
+  uint64 sportaddr;
+  uint64 bufaddr;
+  int maxlen;
+
+  argint(0, &dport);
+  argaddr(1, &srcaddr);
+  argaddr(2, &sportaddr);
+  argaddr(3, &bufaddr);
+  argint(4, &maxlen);
+
+  acquire(&netlock);
+  struct udp_conn *c = find_conn((uint16)dport);
+  if(c == 0){
+    release(&netlock);
+    return -1;
+  }
+
+  while(c->count == 0){
+    if(killed(p)){
+      release(&netlock);
+      return -1;
+    }
+    sleep(c, &netlock);
+  }
+
+  char *frame = c->bufs[c->head];
+  int len = c->lens[c->head];
+  uint32 src = c->srcip[c->head];
+  uint16 sport = c->srcport[c->head];
+  // the payload follows the ethernet, ip, and udp headers.
+  char *payload = frame + (int)(sizeof(struct eth) +
+                                sizeof(struct ip) +
+                                sizeof(struct udp));
+  c->head = (c->head + 1) % UDP_QUEUE_SIZE;
+  c->count--;
+  release(&netlock);
+
+  if(len > maxlen)
+    len = maxlen;
+
+  if(copyout(p->pagetable, srcaddr, (char *)&src, sizeof(src)) < 0 ||
+     copyout(p->pagetable, sportaddr, (char *)&sport, sizeof(sport)) < 0 ||
+     copyout(p->pagetable, bufaddr, payload, len) < 0){
+    kfree(frame);
+    return -1;
+  }
+
+  kfree(frame);
+  return len;
 }
 
 // This code is lifted from FreeBSD's ping.c, and is copyright by the Regents
@@ -188,10 +292,39 @@ ip_rx(char *buf, int len)
     printf("ip_rx: received an IP packet\n");
   seen_ip = 1;
 
-  //
-  // Your code here.
-  //
-  
+  struct eth *eth = (struct eth *)buf;
+  struct ip *ip = (struct ip *)(eth + 1);
+  struct udp *udp = (struct udp *)(ip + 1);
+
+  // the ethernet frame is padded up to the minimum length, so
+  // the real datagram size is in the UDP header, not desc->length.
+  int payload_len = ntohs(udp->ulen) - (int)sizeof(struct udp);
+
+  // only UDP is supported; drop anything else.
+  if(ip->ip_p != IPPROTO_UDP || payload_len < 0){
+    kfree(buf);
+    return;
+  }
+
+  int dport = ntohs(udp->dport);
+
+  acquire(&netlock);
+  struct udp_conn *c = find_conn((uint16)dport);
+  if(c == 0 || c->count == UDP_QUEUE_SIZE){
+    release(&netlock);
+    kfree(buf);
+    return;
+  }
+
+  int i = (c->head + c->count) % UDP_QUEUE_SIZE;
+  c->bufs[i] = buf;
+  c->lens[i] = payload_len;
+  c->srcip[i] = ntohl(ip->ip_src);
+  c->srcport[i] = ntohs(udp->sport);
+  c->count++;
+
+  wakeup(c);
+  release(&netlock);
 }
 
 //

@@ -94,28 +94,56 @@ e1000_init(uint32 *xregs)
 int
 e1000_transmit(char *buf, int len)
 {
-  //
-  // Your code here.
-  //
-  // buf contains an ethernet frame; program it into
-  // the TX descriptor ring so that the e1000 sends it. Stash
-  // a pointer so that it can be freed after send completes.
-  //
+  acquire(&e1000_lock);
 
-  
+  uint32 idx = regs[E1000_TDT];
+  struct tx_desc *desc = &tx_ring[idx];
+
+  // the hardware hasn't finished with the previous descriptor
+  // in this slot, so the ring is full.
+  if(!(desc->status & E1000_TXD_STAT_DD)){
+    release(&e1000_lock);
+    return -1;
+  }
+
+  // free the buffer for the packet that was here before.
+  if(tx_bufs[idx])
+    kfree(tx_bufs[idx]);
+
+  desc->addr = (uint64)buf;
+  desc->length = len;
+  desc->cmd = E1000_TXD_CMD_EOP | E1000_TXD_CMD_RS;
+  desc->status = 0;
+  tx_bufs[idx] = buf;
+
+  regs[E1000_TDT] = (idx + 1) % TX_RING_SIZE;
+
+  release(&e1000_lock);
   return 0;
 }
 
 static void
 e1000_recv(void)
 {
-  //
-  // Your code here.
-  //
-  // Check for packets that have arrived from the e1000
-  // Create and deliver a buf for each packet (using net_rx()).
-  //
+  while(1){
+    int idx = (regs[E1000_RDT] + 1) % RX_RING_SIZE;
+    struct rx_desc *desc = &rx_ring[idx];
 
+    // no packet has been written back for this descriptor.
+    if(!(desc->status & E1000_RXD_STAT_DD))
+      return;
+
+    net_rx((char *)desc->addr, desc->length);
+
+    // net_rx has taken ownership of the received buffer,
+    // so give the descriptor a fresh one.
+    rx_bufs[idx] = kalloc();
+    if(!rx_bufs[idx])
+      panic("e1000");
+    desc->addr = (uint64)rx_bufs[idx];
+    desc->status = 0;
+    regs[E1000_RDT] = idx;
+  }
 }
 
 void
